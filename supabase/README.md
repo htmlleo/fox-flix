@@ -26,8 +26,8 @@
 - Ative o Cloudflare Stream na sua conta.
 - Gere um API Token com permissão de edição do Stream.
 - Use o Account ID e o código do subdomínio de reprodução da sua conta.
-- Os vídeos são enviados diretamente para o Cloudflare Stream com URL de upload temporária.
-- A versão inicial aceita uploads diretos de até 200 MB. Para arquivos maiores, será implementado o protocolo TUS.
+- Os vídeos são enviados ao Cloudflare Stream por upload TUS resumable.
+- O painel aceita arquivos de até 4 GB.
 
 ## Segurança
 
