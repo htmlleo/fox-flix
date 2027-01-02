@@ -1,4 +1,5 @@
 import { useEffect, useMemo, useState, type FormEvent } from 'react'
+import type { Session } from '@supabase/supabase-js'
 import { Film, Search, Play, Plus, LogIn, LogOut, ShieldCheck, Clapperboard, Sparkles, Menu, X, Info, LoaderCircle } from 'lucide-react'
 import { isSupabaseConfigured, supabase } from './lib/supabase'
 
@@ -11,6 +12,12 @@ const demoMovies: Movie[] = [
  { id:'demo-4', title:'Território Selvagem', synopsis:'Uma jornada intensa por paisagens indomáveis, onde cada decisão pode mudar tudo.', genre:'Aventura', year:2025, duration_minutes:116, poster_url:'https://images.unsplash.com/photo-1500530855697-b586d89ba3ee?w=900', backdrop_url:null, featured:false, cloudflare_video_id:null },
  { id:'demo-5', title:'Noite em Neon', synopsis:'Em uma metrópole que nunca dorme, uma investigação revela segredos escondidos à vista de todos.', genre:'Ação', year:2024, duration_minutes:101, poster_url:'https://images.unsplash.com/photo-1519608487953-e999c86e7455?w=900', backdrop_url:null, featured:false, cloudflare_video_id:null }
 ]
+function withTimeout<T>(promise:Promise<T>,milliseconds=15000):Promise<T>{
+ return Promise.race([
+  promise,
+  new Promise<T>((_,reject)=>setTimeout(()=>reject(new Error('Tempo esgotado. Verifique sua conexão e tente novamente.')),milliseconds)),
+ ])
+}
 function App() {
  const [movies,setMovies] = useState<Movie[]>(demoMovies)
  const [selected,setSelected] = useState<Movie | null>(null)
@@ -19,6 +26,7 @@ function App() {
  const [email,setEmail] = useState('')
  const [password,setPassword] = useState('')
  const [user,setUser] = useState<string | null>(null)
+ const [session,setSession] = useState<Session | null>(null)
  const [isAdmin,setIsAdmin] = useState(false)
  const [authMode,setAuthMode] = useState<'login'|'signup'>('login')
  const [loginOpen,setLoginOpen] = useState(false)
@@ -32,15 +40,25 @@ function App() {
  const [playbackUrl,setPlaybackUrl] = useState<string | null>(null)
  useEffect(() => {
   if (!supabase) return
-  supabase.auth.getSession().then(({data}) => { const u=data.session?.user; if(u) setUser(u.email ?? 'Conta autenticada') })
-  const { data:listener } = supabase.auth.onAuthStateChange((_event,session) => setUser(session?.user.email ?? null))
+  supabase.auth.getSession().then(({data,error}) => {
+   if(error){setNotice(`Falha ao restaurar sessão: ${error.message}`);return}
+   const restored=data.session
+   setSession(restored)
+   setUser(restored?.user.email ?? null)
+  })
+  const { data:listener } = supabase.auth.onAuthStateChange((_event,nextSession) => {
+   setSession(nextSession)
+   setUser(nextSession?.user.email ?? null)
+  })
   return () => listener.subscription.unsubscribe()
  },[])
  useEffect(() => {
-  if (!supabase || !user) return
+  if (!supabase || !session?.user.id) return
   let alive=true
   const load=async () => {
-   const {data:profile}=await supabase!.from('profiles').select('role,active').single()
+   setIsAdmin(false)
+   const {data:profile,error}=await supabase!.from('profiles').select('role,active').eq('id',session.user.id).maybeSingle()
+   if(error){if(alive)setNotice(`Falha ao carregar perfil: ${error.message}`);return}
    if(alive && profile?.active && profile.role==='admin') setIsAdmin(true)
    if(alive && profile && !profile.active) setNotice('Sua conta está aguardando aprovação do administrador.')
    if(alive && profile?.active && profile.role==='admin'){
@@ -52,13 +70,57 @@ function App() {
   }
   void load()
   return () => {alive=false}
- },[user])
+ },[session?.user.id])
  const genres=useMemo(()=>['Todos',...Array.from(new Set(movies.map(m=>m.genre).filter(Boolean)))],[movies])
  const visible=movies.filter(m=>(genre==='Todos'||m.genre===genre)&&m.title.toLowerCase().includes(query.toLowerCase()))
  const featured=movies.find(m=>m.featured) ?? movies[0]
- async function signIn(e:FormEvent){e.preventDefault();if(!supabase){setNotice('Configure o Supabase para habilitar o acesso.');return}setBusy(true);const {error}=await supabase.auth.signInWithPassword({email,password});setBusy(false);setNotice(error?.message ?? '');if(!error)setLoginOpen(false)}
- async function signUp(e:FormEvent){e.preventDefault();if(!supabase){setNotice('Configure o Supabase para habilitar o cadastro.');return}setBusy(true);const {error}=await supabase.auth.signUp({email,password});setBusy(false);if(error){setNotice(error.message);return}setNotice('Conta criada. Aguarde o administrador aprovar seu acesso.');setLoginOpen(false)}
- async function signOut(){await supabase?.auth.signOut();setIsAdmin(false);setMembers([]);setAdminOpen(false)}
+ async function signIn(e:FormEvent){
+  e.preventDefault()
+  if(!supabase){setNotice('Configure o Supabase para habilitar o acesso.');return}
+  setBusy(true)
+  setNotice('')
+  try{
+   const {data,error}=await withTimeout(supabase.auth.signInWithPassword({email,password}))
+   if(error){setNotice(`Falha ao entrar: ${error.message}`);return}
+   if(!data.session?.user){setNotice('O Supabase não confirmou uma sessão. Tente novamente.');return}
+   setSession(data.session)
+   setUser(data.session.user.email ?? 'Conta autenticada')
+   setLoginOpen(false)
+   setNotice('Login realizado com sucesso.')
+   window.scrollTo({top:0,behavior:'smooth'})
+  }catch(error){
+   setNotice(`Falha ao entrar: ${error instanceof Error?error.message:'Erro inesperado'}`)
+  }finally{
+   setBusy(false)
+  }
+ }
+ async function signUp(e:FormEvent){
+  e.preventDefault()
+  if(!supabase){setNotice('Configure o Supabase para habilitar o cadastro.');return}
+  setBusy(true)
+  setNotice('')
+  try{
+   const {data,error}=await withTimeout(supabase.auth.signUp({email,password}))
+   if(error){setNotice(`Falha ao cadastrar: ${error.message}`);return}
+   if(!data.user){setNotice('O Supabase não criou o usuário. Tente novamente.');return}
+   if(data.user.identities?.length===0){setNotice('Este e-mail já está cadastrado. Use Entrar.');setAuthMode('login');return}
+   if(data.session?.user){
+    setSession(data.session)
+    setUser(data.session.user.email ?? 'Conta autenticada')
+    setLoginOpen(false)
+    setNotice('Conta criada. Aguarde o administrador aprovar seu acesso.')
+    window.scrollTo({top:0,behavior:'smooth'})
+    return
+   }
+   setAuthMode('login')
+   setNotice('Conta criada. Confirme o e-mail recebido antes de entrar.')
+  }catch(error){
+   setNotice(`Falha ao cadastrar: ${error instanceof Error?error.message:'Erro inesperado'}`)
+  }finally{
+   setBusy(false)
+  }
+ }
+ async function signOut(){await supabase?.auth.signOut();setSession(null);setUser(null);setIsAdmin(false);setMembers([]);setAdminOpen(false);setNotice('Sessão encerrada.')}
  async function updateMember(id:string,active:boolean){if(!supabase)return;const {error}=await supabase.from('profiles').update({active}).eq('id',id);if(error){setNotice(error.message);return}setMembers(current=>current.map(member=>member.id===id?{...member,active}:member));setNotice(active?'Usuário aprovado.':'Usuário bloqueado.')}
  async function addMovie(e:FormEvent){e.preventDefault();if(!supabase)return;if(videoFile && videoFile.size>200*1024*1024){setNotice('Para esta versão, o upload direto aceita arquivos de até 200 MB.');return}setBusy(true);let videoId:string|null=null;try{if(videoFile){const {data:upload,error:uploadError}=await supabase.functions.invoke('create-stream-upload',{body:{name:form.title,maxDurationSeconds:21600}});if(uploadError||!upload?.uploadURL)throw new Error(uploadError?.message??'Não foi possível preparar o upload');const payload=new FormData();payload.append('file',videoFile);const sent=await fetch(upload.uploadURL,{method:'POST',body:payload});if(!sent.ok)throw new Error('Falha no envio do vídeo para o Cloudflare Stream');videoId=upload.videoId}const {error}=await supabase.from('movies').insert({title:form.title,synopsis:form.synopsis,genre:form.genre,year:Number(form.year)||null,poster_url:form.poster_url||null,cloudflare_video_id:videoId,published:true});if(error)throw error;setNotice(videoFile?'Filme cadastrado e vídeo enviado para a nuvem.':'Filme cadastrado. Adicione um vídeo para habilitar a reprodução.');setForm({title:'',synopsis:'',genre:'Drama',year:String(new Date().getFullYear()),poster_url:''});setVideoFile(null);const {data}=await supabase.from('movies').select('*').eq('published',true).order('created_at',{ascending:false});if(data)setMovies(data as Movie[])}catch(error){setNotice(error instanceof Error?error.message:'Erro ao cadastrar filme')}finally{setBusy(false)}}
  async function play(movie:Movie){if(!movie.cloudflare_video_id){setNotice('Este título é uma demonstração. Para reproduzir, cadastre o vídeo pelo painel com o Cloudflare Stream configurado.');return}if(!supabase){setNotice('Configure o serviço de autenticação para reproduzir.');return}const {data,error}=await supabase.functions.invoke('create-playback-token',{body:{videoId:movie.cloudflare_video_id}});if(error||!data?.token){setNotice(error?.message??'Não foi possível gerar o acesso ao vídeo.');return}const playbackBase=data.customerCode?.includes('.')?`https://${data.customerCode}`:`https://customer-${data.customerCode}.cloudflarestream.com`;setPlaybackUrl(`${playbackBase}/${data.token}/iframe`)}
